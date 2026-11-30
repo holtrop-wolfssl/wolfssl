@@ -36,6 +36,20 @@
 
 #ifdef WOLFSSL_HAVE_SPAKE2P
 
+/* Whether P-256 and P-521 are compiled in; the same check spake2p.c uses.
+ * The parts of the tests that use fixed P-256 values and sizes are skipped
+ * without P-256: WC_SPAKE2P_MAX_* is then sized for a smaller curve. */
+#if !defined(NO_ECC_SECP) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    ECC_MIN_KEY_SZ <= 256
+    #define SPAKE2P_TEST_P256
+#endif
+#if !defined(NO_ECC_SECP) && \
+    (defined(HAVE_ECC521) || defined(HAVE_ALL_CURVES)) && \
+    ECC_MIN_KEY_SZ <= 521
+    #define SPAKE2P_TEST_P521
+#endif
+
 /* RFC 9383 Appendix C test vectors, one per ciphersuite. The full exchange
  * needs a fixed ephemeral scalar, so x, y, the shares, MACs and K_shared are
  * only checked with WOLFSSL_SPAKE2P_TEST_HOOKS; w0, w1 and L are checked in
@@ -315,22 +329,25 @@ static const Spake2pRfcVector spake2pRfcVectors[] = {
     },
 };
 
-#ifndef WC_NO_RNG
+#if !defined(WC_NO_RNG) && defined(SPAKE2P_TEST_P256)
 /* w0 * N on P-256 for the RFC 9383 P-256 vector's w0, computed
  * independently. As the peer share it makes shareV - w0*N the identity. */
 static const char spake2pW0TimesN[] =
     "048b58955995f4f1a52bb5340107501a94844fc53c4b9fab949c74a3d320144e"
     "bae45beca1d2b0a7785a5737dc1779bbd5c5619788e05284f4eaa2174f6eec15"
     "43";
-#endif /* !WC_NO_RNG */
+#endif /* !WC_NO_RNG && SPAKE2P_TEST_P256 */
 
 /* wc_Spake2pDeriveW0W1() answers, computed independently:
  *   P-256: w0s = 01 02 .. 28, w1s = 29 2a .. 50 (40 bytes each)
  *   P-521: w0s = ff * 74, w1s = 80 00 * 73 (74 bytes each) */
+#ifdef SPAKE2P_TEST_P256
 static const char spake2pDerive256W0[] =
     "0e101214070605041155b315cb1c6f28abec21cff529b6e3d3e045e760833d5c";
 static const char spake2pDerive256W1[] =
     "5e606263dedddcdc44044a821fd15c25abc36f002c137cb00cd3caf4b4b66c34";
+#endif
+#ifdef SPAKE2P_TEST_P521
 static const char spake2pDerive521W0[] =
     "00000000000000000000000000000000000000000000000002d73cbc3e206834"
     "ca4019ff5b847b2d17e2251b23bb31dc28a2482470b763cdfb7fffffffffffff"
@@ -339,6 +356,7 @@ static const char spake2pDerive521W1[] =
     "000000000000000000000000000000000000000000000000016b9e5e1f10341a"
     "65200cffadc23d968bf1128d91dd98ee14512412385bb1e6fdc0000000000000"
     "0000";
+#endif
 
 /* Highest suite identifier, and one past it (an unknown suite). */
 #define SPAKE2P_SUITE_LAST     WC_SPAKE2P_P256_SHA512_HKDF_CMAC_AES128
@@ -513,9 +531,12 @@ int test_wc_Spake2pDeriveW0W1(void)
     byte in1[2 * 66 + 1];
     byte w0[WC_SPAKE2P_MAX_SCALAR_SZ + 4];
     byte w1[WC_SPAKE2P_MAX_SCALAR_SZ + 4];
+#if defined(SPAKE2P_TEST_P256) || defined(SPAKE2P_TEST_P521)
     byte exp[WC_SPAKE2P_MAX_SCALAR_SZ];
+#endif
     word32 w0Sz;
     word32 w1Sz;
+#ifdef SPAKE2P_TEST_P256
     word32 i;
     const int s = WC_SPAKE2P_P256_SHA256_HKDF_HMAC;
 
@@ -533,7 +554,9 @@ int test_wc_Spake2pDeriveW0W1(void)
     ExpectBufEQ(w0, exp, 32);
     ExpectIntEQ(spake2p_unhex(spake2pDerive256W1, exp, sizeof(exp)), 32);
     ExpectBufEQ(w1, exp, 32);
+#endif /* SPAKE2P_TEST_P256 */
 
+#ifdef SPAKE2P_TEST_P521
     /* P-521 known answer: results with leading zero bytes are padded to the
      * 66-byte order length. */
     if (spake2p_suite_available(WC_SPAKE2P_P521_SHA512_HKDF_HMAC)) {
@@ -549,7 +572,9 @@ int test_wc_Spake2pDeriveW0W1(void)
         ExpectIntEQ(spake2p_unhex(spake2pDerive521W1, exp, sizeof(exp)), 66);
         ExpectBufEQ(w1, exp, 66);
     }
+#endif /* SPAKE2P_TEST_P521 */
 
+#ifdef SPAKE2P_TEST_P256
     /* Input equal to the order reduces to zero; order - 1 is unchanged. */
     ExpectIntEQ(spake2p_unhex(
         "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
@@ -610,6 +635,12 @@ int test_wc_Spake2pDeriveW0W1(void)
         &w1Sz, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectIntEQ(wc_Spake2pDeriveW0W1(s, in0, 40, in1, 40, w0, &w0Sz, w1,
         NULL, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+#endif /* SPAKE2P_TEST_P256 */
+
+    /* Unknown suites, on any curve. */
+    XMEMSET(in0, 0x01, sizeof(in0));
+    XMEMSET(in1, 0x01, sizeof(in1));
+    w0Sz = w1Sz = sizeof(w0);
     ExpectIntEQ(wc_Spake2pDeriveW0W1(0, in0, 40, in1, 40, w0, &w0Sz, w1,
         &w1Sz, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectIntEQ(wc_Spake2pDeriveW0W1(SPAKE2P_SUITE_UNKNOWN, in0, 40, in1, 40,
@@ -633,7 +664,9 @@ int test_wc_Spake2pComputeL(void)
     word32 LSz;
     word32 expSz;
     int i;
+#ifdef SPAKE2P_TEST_P256
     const int s = WC_SPAKE2P_P256_SHA256_HKDF_HMAC;
+#endif
 
     for (i = 0; i < SPAKE2P_RFC_VECTOR_CNT; i++) {
         const Spake2pRfcVector* v = &spake2pRfcVectors[i];
@@ -648,6 +681,7 @@ int test_wc_Spake2pComputeL(void)
         ExpectBufEQ(L, exp, expSz);
     }
 
+#ifdef SPAKE2P_TEST_P256
     /* Invalid scalars: zero, the order, all ones, wrong length. */
     XMEMSET(w1, 0, sizeof(w1));
     LSz = sizeof(L);
@@ -699,17 +733,23 @@ int test_wc_Spake2pComputeL(void)
         INVALID_DEVID), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectIntEQ(wc_Spake2pComputeL(s, w1, 32, L, NULL, NULL, INVALID_DEVID),
         WC_NO_ERR_TRACE(BAD_FUNC_ARG));
-    ExpectIntEQ(wc_Spake2pComputeL(0, w1, 32, L, &LSz, NULL, INVALID_DEVID),
-        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
-    ExpectIntEQ(wc_Spake2pComputeL(SPAKE2P_SUITE_UNKNOWN, w1, 32, L, &LSz,
+#endif /* SPAKE2P_TEST_P256 */
+
+    /* Unknown suites, on any curve. */
+    XMEMSET(w1, 0x01, sizeof(w1));
+    LSz = sizeof(L);
+    ExpectIntEQ(wc_Spake2pComputeL(0, w1, WC_SPAKE2P_MAX_SCALAR_SZ, L, &LSz,
         NULL, INVALID_DEVID), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_Spake2pComputeL(SPAKE2P_SUITE_UNKNOWN, w1,
+        WC_SPAKE2P_MAX_SCALAR_SZ, L, &LSz, NULL, INVALID_DEVID),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
 #endif /* WOLFSSL_HAVE_SPAKE2P */
     return EXPECT_RESULT();
 }
 
-#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_CONSTRUCTORS) && \
-    defined(USE_WOLFSSL_MEMORY) && !defined(WOLFSSL_STATIC_MEMORY) && \
-    !defined(WOLFSSL_DEBUG_MEMORY)
+#if defined(WOLFSSL_HAVE_SPAKE2P) && defined(SPAKE2P_TEST_P256) && \
+    !defined(WC_NO_CONSTRUCTORS) && defined(USE_WOLFSSL_MEMORY) && \
+    !defined(WOLFSSL_STATIC_MEMORY) && !defined(WOLFSSL_DEBUG_MEMORY)
 #define SPAKE2P_OOM_TEST
 /* Allocator that fails the next allocation when armed, and otherwise calls
  * through to the allocators in place before the test. */
@@ -783,16 +823,29 @@ int test_wc_Spake2pInitFree(void)
         }
     }
 
-    /* Errors: ctx zeroed before the check, so Free is always safe. */
-    ExpectIntEQ(wc_Spake2pInit(NULL, WC_SPAKE2P_P256_SHA256_HKDF_HMAC,
-        WC_SPAKE2P_PROVER, NULL, INVALID_DEVID),
-        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    /* Errors on any curve: ctx zeroed before the check, so Free is always
+     * safe. */
     XMEMSET(&ctx, 0xA5, sizeof(ctx));
     ExpectIntEQ(wc_Spake2pInit(&ctx, 0, WC_SPAKE2P_PROVER, NULL,
         INVALID_DEVID), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectTrue(spake2p_all_zero((const byte*)&ctx, sizeof(ctx)));
     wc_Spake2pFree(&ctx);
     ExpectIntEQ(wc_Spake2pInit(&ctx, SPAKE2P_SUITE_UNKNOWN,
+        WC_SPAKE2P_PROVER, NULL, INVALID_DEVID),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    wc_Spake2pFree(NULL);
+#ifndef WC_NO_CONSTRUCTORS
+    rc = 12345;
+    ExpectNull(wc_Spake2pNew(0, WC_SPAKE2P_PROVER, NULL, INVALID_DEVID,
+        &rc));
+    ExpectIntEQ(rc, WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectNull(wc_Spake2pNew(0, 0, NULL, INVALID_DEVID, NULL));
+    ExpectIntEQ(wc_Spake2pDelete(NULL, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_Spake2pDelete(NULL, &p), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+#endif /* !WC_NO_CONSTRUCTORS */
+
+#ifdef SPAKE2P_TEST_P256
+    ExpectIntEQ(wc_Spake2pInit(NULL, WC_SPAKE2P_P256_SHA256_HKDF_HMAC,
         WC_SPAKE2P_PROVER, NULL, INVALID_DEVID),
         WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     XMEMSET(&ctx, 0xA5, sizeof(ctx));
@@ -804,9 +857,8 @@ int test_wc_Spake2pInitFree(void)
         NULL, INVALID_DEVID), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     wc_Spake2pFree(&ctx);
 
-    /* Free: NULL is a no-op; owned strings released; everything zeroed;
-     * a second Free is a no-op; Init again afterwards. */
-    wc_Spake2pFree(NULL);
+    /* Free: owned strings released; everything zeroed; a second Free is a
+     * no-op; Init again afterwards. */
     ExpectIntEQ(wc_Spake2pInit(&ctx, WC_SPAKE2P_P256_SHA256_HKDF_HMAC,
         WC_SPAKE2P_PROVER, NULL, INVALID_DEVID), 0);
     ExpectIntEQ(wc_Spake2pSetContext(&ctx, (const byte*)"ctx", 3), 0);
@@ -834,16 +886,9 @@ int test_wc_Spake2pInitFree(void)
         WC_SPAKE2P_PROVER, NULL, INVALID_DEVID, NULL));
     ExpectIntEQ(wc_Spake2pDelete(p, NULL), 0);
     p = NULL;
-
-    ExpectNull(wc_Spake2pNew(0, WC_SPAKE2P_PROVER, NULL, INVALID_DEVID,
-        &rc));
-    ExpectIntEQ(rc, WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectNull(wc_Spake2pNew(WC_SPAKE2P_P256_SHA256_HKDF_HMAC, 9, NULL,
         INVALID_DEVID, &rc));
     ExpectIntEQ(rc, WC_NO_ERR_TRACE(BAD_FUNC_ARG));
-    ExpectNull(wc_Spake2pNew(0, 0, NULL, INVALID_DEVID, NULL));
-    ExpectIntEQ(wc_Spake2pDelete(NULL, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
-    ExpectIntEQ(wc_Spake2pDelete(NULL, &p), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
 
 #if defined(SPAKE2P_OOM_TEST) && defined(USE_WOLFSSL_MEMORY)
     /* Allocation failure in New. */
@@ -861,6 +906,7 @@ int test_wc_Spake2pInitFree(void)
         spake2p_oom_rf);
 #endif
 #endif /* !WC_NO_CONSTRUCTORS */
+#endif /* SPAKE2P_TEST_P256 */
 #endif /* WOLFSSL_HAVE_SPAKE2P */
     return EXPECT_RESULT();
 }
@@ -872,7 +918,7 @@ int test_wc_Spake2pInitFree(void)
 int test_wc_Spake2pTranscriptInputs(void)
 {
     EXPECT_DECLS;
-#ifdef WOLFSSL_HAVE_SPAKE2P
+#if defined(WOLFSSL_HAVE_SPAKE2P) && defined(SPAKE2P_TEST_P256)
     wc_Spake2p ctx;
     byte buf[32];
     int st;
@@ -959,7 +1005,7 @@ int test_wc_Spake2pTranscriptInputs(void)
     ExpectBufEQ(ctx.idProver, "p", 1);
 
     wc_Spake2pFree(&ctx);
-#endif /* WOLFSSL_HAVE_SPAKE2P */
+#endif /* WOLFSSL_HAVE_SPAKE2P && SPAKE2P_TEST_P256 */
     return EXPECT_RESULT();
 }
 
@@ -975,14 +1021,16 @@ int test_wc_Spake2pSetSecrets(void)
     byte w0[WC_SPAKE2P_MAX_SCALAR_SZ];
     byte w1[WC_SPAKE2P_MAX_SCALAR_SZ];
     byte L[WC_SPAKE2P_MAX_L_SZ];
-    byte bad[WC_SPAKE2P_MAX_L_SZ + 1];
     word32 w0Sz;
     word32 w1Sz;
     word32 LSz;
     int i;
+#ifdef SPAKE2P_TEST_P256
+    byte bad[WC_SPAKE2P_MAX_L_SZ + 1];
     int st;
     const int s = WC_SPAKE2P_P256_SHA256_HKDF_HMAC;
     static const byte tags[] = { 0x00, 0x02, 0x03, 0x05, 0x06, 0x07 };
+#endif
 
     XMEMSET(&ctx, 0, sizeof(ctx));
 
@@ -1006,6 +1054,7 @@ int test_wc_Spake2pSetSecrets(void)
         wc_Spake2pFree(&ctx);
     }
 
+#ifdef SPAKE2P_TEST_P256
     /* P-256 record from the first vector. */
     w0Sz = spake2p_unhex(spake2pRfcVectors[0].w0, w0, sizeof(w0));
     w1Sz = spake2p_unhex(spake2pRfcVectors[0].w1, w1, sizeof(w1));
@@ -1109,6 +1158,7 @@ int test_wc_Spake2pSetSecrets(void)
             WC_NO_ERR_TRACE(BAD_STATE_E));
     }
     wc_Spake2pFree(&ctx);
+#endif /* SPAKE2P_TEST_P256 */
 #endif /* WOLFSSL_HAVE_SPAKE2P */
     return EXPECT_RESULT();
 }
@@ -1222,6 +1272,7 @@ int test_wc_Spake2pExchange(void)
         }
     }
 
+#ifdef SPAKE2P_TEST_P256
     /* Same curve, different hash: no agreement. */
     if (spake2p_suite_available(WC_SPAKE2P_P256_SHA512_HKDF_HMAC)) {
         byte shareP[WC_SPAKE2P_MAX_SHARE_SZ];
@@ -1251,6 +1302,7 @@ int test_wc_Spake2pExchange(void)
         wc_Spake2pFree(&p);
         wc_Spake2pFree(&v);
     }
+#endif /* SPAKE2P_TEST_P256 */
 
     wc_FreeRng(&rng);
 #endif /* WOLFSSL_HAVE_SPAKE2P && !WC_NO_RNG */
@@ -1265,7 +1317,8 @@ int test_wc_Spake2pExchange(void)
 int test_wc_Spake2pExchangeErrors(void)
 {
     EXPECT_DECLS;
-#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_RNG)
+#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_RNG) && \
+    defined(SPAKE2P_TEST_P256)
     WC_RNG rng;
     wc_Spake2p p;
     wc_Spake2p v;
@@ -1501,7 +1554,7 @@ int test_wc_Spake2pExchangeErrors(void)
     wc_Spake2pFree(&v);
 
     wc_FreeRng(&rng);
-#endif /* WOLFSSL_HAVE_SPAKE2P && !WC_NO_RNG */
+#endif /* WOLFSSL_HAVE_SPAKE2P && !WC_NO_RNG && SPAKE2P_TEST_P256 */
     return EXPECT_RESULT();
 }
 
@@ -1530,7 +1583,9 @@ int test_wc_Spake2pRfcVectors(void)
     word32 peerConfSz, keySz;
     int i;
     int role;
+#ifdef SPAKE2P_TEST_P256
     int st;
+#endif
 
     XMEMSET(&ctx, 0, sizeof(ctx));
 
@@ -1623,6 +1678,7 @@ int test_wc_Spake2pRfcVectors(void)
         }
     }
 
+#ifdef SPAKE2P_TEST_P256
     /* wc_Spake2pSetEphemeral() errors, using the P-256 vector. */
     w0Sz = spake2p_unhex(spake2pRfcVectors[0].w0, w0, sizeof(w0));
     w1Sz = spake2p_unhex(spake2pRfcVectors[0].w1, w1, sizeof(w1));
@@ -1666,6 +1722,7 @@ int test_wc_Spake2pRfcVectors(void)
     wc_Spake2pFree(&ctx);
     ExpectIntEQ(ctx.ephSet, 0);
     ExpectTrue(spake2p_all_zero(ctx.eph, sizeof(ctx.eph)));
+#endif /* SPAKE2P_TEST_P256 */
 #endif /* WOLFSSL_HAVE_SPAKE2P && WOLFSSL_SPAKE2P_TEST_HOOKS */
     return EXPECT_RESULT();
 }
