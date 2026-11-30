@@ -1520,13 +1520,10 @@ static int spake2p_mul(const ecc_set_type* dp, mp_int* k, ecc_point* P,
         if (ret == 0) {
             ret = spake2p_math_load(dp, m);
         }
-        /* Leave projective, then map with the constant-time inversion. */
+        /* map = 1: mapped to affine with the constant-time inversion. */
         if (ret == 0) {
             ret = wc_ecc_mulmod_ex2(k, P, R, &m->a, &m->prime, &m->order,
-                NULL, 0, heap);
-        }
-        if (ret == 0) {
-            ret = ecc_map_ex(R, &m->prime, m->mp, 1);
+                NULL, 1, heap);
         }
 
         if (WC_VAR_OK(m)) {
