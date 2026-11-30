@@ -39,7 +39,11 @@
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/hmac.h>
-#ifdef WOLFSSL_CMAC
+
+/* The CMAC-AES-128 suites need CMAC and AES-128. HMAC is always available:
+ * spake2p.h requires it, as HKDF is built on it. */
+#if defined(WOLFSSL_CMAC) && !defined(NO_AES) && defined(WOLFSSL_AES_128)
+    #define SPAKE2P_HAVE_CMAC
     #include <wolfssl/wolfcrypt/cmac.h>
 #endif
 #ifdef WOLFSSL_HAVE_SP_ECC
@@ -131,14 +135,12 @@ static int spake2p_suite_supported(int suite)
         #endif
                 break;
             case WC_SPAKE2P_P256_SHA256_HKDF_CMAC_AES128:
-        #if !defined(WOLFSSL_CMAC) || defined(NO_AES) || \
-            !defined(WOLFSSL_AES_128)
+        #ifndef SPAKE2P_HAVE_CMAC
                 ret = NOT_COMPILED_IN;
         #endif
                 break;
             case WC_SPAKE2P_P256_SHA512_HKDF_CMAC_AES128:
-        #if !defined(WOLFSSL_CMAC) || defined(NO_AES) || \
-            !defined(WOLFSSL_AES_128) || !defined(WOLFSSL_SHA512)
+        #if !defined(SPAKE2P_HAVE_CMAC) || !defined(WOLFSSL_SHA512)
                 ret = NOT_COMPILED_IN;
         #endif
                 break;
@@ -1759,10 +1761,12 @@ int wc_Spake2pGenerateShare(wc_Spake2p* ctx, WC_RNG* rng, byte* share,
 /* ------------------------------------------------------------------------- */
 
 #define SPAKE2P_MAC_HMAC  0
+#ifdef SPAKE2P_HAVE_CMAC
 #define SPAKE2P_MAC_CMAC  1
 
 /* Length of the AES key and tag for the CMAC-AES-128 suites. */
 #define SPAKE2P_CMAC_SZ   16
+#endif
 
 /* Hash, KDF and MAC parameters of a ciphersuite (RFC 9383, Section 4). */
 typedef struct Spake2pSuiteInfo {
@@ -1780,6 +1784,7 @@ typedef struct Spake2pSuiteInfo {
  * @param  [out]  info   Receives the parameters.
  * @return  0 on success.
  * @return  BAD_FUNC_ARG when suite is not a known ciphersuite.
+ * @return  NOT_COMPILED_IN when the suite's hash or MAC is not compiled in.
  */
 static int spake2p_suite_info(int suite, Spake2pSuiteInfo* info)
 {
@@ -1797,6 +1802,7 @@ static int spake2p_suite_info(int suite, Spake2pSuiteInfo* info)
             info->hashType = WC_HASH_TYPE_SHA512;
             info->macType = SPAKE2P_MAC_HMAC;
             break;
+    #ifdef SPAKE2P_HAVE_CMAC
         case WC_SPAKE2P_P256_SHA256_HKDF_CMAC_AES128:
             info->hashType = WC_HASH_TYPE_SHA256;
             info->macType = SPAKE2P_MAC_CMAC;
@@ -1805,6 +1811,12 @@ static int spake2p_suite_info(int suite, Spake2pSuiteInfo* info)
             info->hashType = WC_HASH_TYPE_SHA512;
             info->macType = SPAKE2P_MAC_CMAC;
             break;
+    #else
+        case WC_SPAKE2P_P256_SHA256_HKDF_CMAC_AES128:
+        case WC_SPAKE2P_P256_SHA512_HKDF_CMAC_AES128:
+            ret = NOT_COMPILED_IN;
+            break;
+    #endif
         default:
             ret = BAD_FUNC_ARG;
             break;
@@ -1826,10 +1838,12 @@ static int spake2p_suite_info(int suite, Spake2pSuiteInfo* info)
             info->keySz = info->hashSz;
             info->tagSz = info->hashSz;
         }
+    #ifdef SPAKE2P_HAVE_CMAC
         else {
             info->keySz = SPAKE2P_CMAC_SZ;
             info->tagSz = SPAKE2P_CMAC_SZ;
         }
+    #endif
     }
 
     return ret;
@@ -1875,8 +1889,8 @@ static int spake2p_mac(const wc_Spake2p* ctx, const Spake2pSuiteInfo* info,
         }
         WC_FREE_VAR_EX(hmac, ctx->heap, DYNAMIC_TYPE_HMAC);
     }
+#ifdef SPAKE2P_HAVE_CMAC
     else {
-#ifdef WOLFSSL_CMAC
         word32 outSz = SPAKE2P_CMAC_SZ;
         WC_DECLARE_VAR(cmac, Cmac, 1, ctx->heap);
 
@@ -1889,8 +1903,8 @@ static int spake2p_mac(const wc_Spake2p* ctx, const Spake2pSuiteInfo* info,
             ForceZero(cmac, sizeof(*cmac));
         }
         WC_FREE_VAR_EX(cmac, ctx->heap, DYNAMIC_TYPE_CMAC);
-#endif
     }
+#endif /* SPAKE2P_HAVE_CMAC */
     (void)ctx;
     (void)key;
     (void)msg;
