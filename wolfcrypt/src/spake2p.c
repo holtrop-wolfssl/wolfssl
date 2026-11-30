@@ -1312,18 +1312,16 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
 {
     int ret = NOT_COMPILED_IN;
     int done = 0;
+#if !defined(WOLFSSL_SP_MATH)
     ecc_point* T = NULL;
-
-    T = wc_ecc_new_point_h(heap);
-    if (T == NULL) {
-        return MEMORY_E;
-    }
+#endif
 
 #ifdef WOLFSSL_HAVE_SP_ECC
-    /* T = s * Q, then R = k * G + T, using the precomputed table for G. */
-    if (spake2p_sp_mul(dp->id, s, Q, T, heap, &ret)) {
+    /* R = s * Q, then R = k * G + R in place, using the precomputed table for
+     * G. The SP code reads its input points before writing the result. */
+    if (spake2p_sp_mul(dp->id, s, Q, R, heap, &ret)) {
         if (ret == 0) {
-            (void)spake2p_sp_mul_add(dp->id, k, NULL, T, R, heap, &ret);
+            (void)spake2p_sp_mul_add(dp->id, k, NULL, R, R, heap, &ret);
         }
         done = 1;
     }
@@ -1347,7 +1345,8 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
         }
         if (ret == 0) {
             G = wc_ecc_new_point_h(heap);
-            if (G == NULL) {
+            T = wc_ecc_new_point_h(heap);
+            if ((G == NULL) || (T == NULL)) {
                 ret = MEMORY_E;
             }
         }
@@ -1379,6 +1378,11 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
             ret = ecc_map_ex(R, &m->prime, m->mp, 1);
         }
 
+        if (T != NULL) {
+            /* T held s * Q, which is secret. */
+            wc_ecc_forcezero_point(T);
+            wc_ecc_del_point_h(T, heap);
+        }
         if (G != NULL) {
             wc_ecc_del_point_h(G, heap);
         }
@@ -1394,10 +1398,10 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
     if ((ret == 0) && mp_iszero(R->x) && mp_iszero(R->y)) {
         ret = ECC_INF_E;
     }
-
-    /* T held s * Q, which is secret. */
-    wc_ecc_forcezero_point(T);
-    wc_ecc_del_point_h(T, heap);
+    /* On error R may still hold s * Q. */
+    if (ret != 0) {
+        wc_ecc_forcezero_point(R);
+    }
     (void)done;
     (void)rng;
     (void)heap;
@@ -1406,7 +1410,8 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
 }
 
 /* Compute R = P + s * Q, mapped to affine, where P is a public affine point.
- * The scalar multiplication is constant time in s.
+ * The scalar multiplication is constant time in s. R may be the same point
+ * as P: both paths read P before writing R.
  *
  * @param  [in]   dp    Curve parameters.
  * @param  [in]   P     Affine point on the curve (z = 1).
@@ -2113,7 +2118,7 @@ static int spake2p_key_schedule(wc_Spake2p* ctx, const Spake2pSuiteInfo* info,
  *   Prover:   T = shareV - w0 * N,  Z = x * T,  V = w1 * T
  *   Verifier: T = shareP - w0 * M,  Z = y * T,  V = y * L
  *
- * T is computed as peerShare + (order - w0) * N (or M).
+ * T is computed in place as peerShare + (order - w0) * N (or M).
  *
  * @param  [in]   ctx      Context with secrets, ephemeral and peer share.
  * @param  [in]   dp       Curve parameters.
@@ -2132,7 +2137,6 @@ static int spake2p_compute_zv(const wc_Spake2p* ctx, const ecc_set_type* dp,
     int initDone = 0;
     word32 orderSz = 0;
     void* heap = ctx->heap;
-    ecc_point* peer = NULL;
     ecc_point* Q = NULL;
     ecc_point* T = NULL;
     ecc_point* R = NULL;
@@ -2162,11 +2166,10 @@ static int spake2p_compute_zv(const wc_Spake2p* ctx, const ecc_set_type* dp,
         }
     }
     if (ret == 0) {
-        peer = wc_ecc_new_point_h(heap);
         Q = wc_ecc_new_point_h(heap);
         T = wc_ecc_new_point_h(heap);
         R = wc_ecc_new_point_h(heap);
-        if ((peer == NULL) || (Q == NULL) || (T == NULL) || (R == NULL)) {
+        if ((Q == NULL) || (T == NULL) || (R == NULL)) {
             ret = MEMORY_E;
         }
     }
@@ -2185,7 +2188,7 @@ static int spake2p_compute_zv(const wc_Spake2p* ctx, const ecc_set_type* dp,
         ret = mp_read_unsigned_bin(k, ctx->eph, ctx->ephSz);
     }
     if (ret == 0) {
-        ret = spake2p_decode_point(ctx->peerShare, fs, peer);
+        ret = spake2p_decode_point(ctx->peerShare, fs, T);
     }
     /* Prover removes w0 * N from shareV; Verifier removes w0 * M from
      * shareP. */
@@ -2194,7 +2197,7 @@ static int spake2p_compute_zv(const wc_Spake2p* ctx, const ecc_set_type* dp,
             ctx->role == WC_SPAKE2P_PROVER, Q);
     }
     if (ret == 0) {
-        ret = spake2p_add_mul(dp, peer, nw0, Q, T, heap);
+        ret = spake2p_add_mul(dp, T, nw0, Q, T, heap);
     }
 
     /* Z = eph * T */
@@ -2235,9 +2238,6 @@ static int spake2p_compute_zv(const wc_Spake2p* ctx, const ecc_set_type* dp,
     }
     if (Q != NULL) {
         wc_ecc_del_point_h(Q, heap);
-    }
-    if (peer != NULL) {
-        wc_ecc_del_point_h(peer, heap);
     }
     if (initDone) {
         mp_forcezero(w1);
