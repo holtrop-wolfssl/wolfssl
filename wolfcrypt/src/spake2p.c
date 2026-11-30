@@ -1330,7 +1330,9 @@ static int spake2p_mul_add(const ecc_set_type* dp, mp_int* k, mp_int* s,
 #if !defined(WOLFSSL_SP_MATH)
     if (!done) {
         /* Generic math: both products left in Montgomery projective form,
-         * added with the exception-safe projective add, then mapped. */
+         * added with the exception-safe projective add, then mapped.
+         * ecc_mul2add() is not used: its Shamir's trick is not constant
+         * time in the scalars, and both k and s are secret here. */
         ecc_point* G = NULL;
         int infinity = 0;
         WC_DECLARE_VAR(m, Spake2pCurveMath, 1, heap);
