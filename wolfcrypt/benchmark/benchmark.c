@@ -201,6 +201,9 @@
 #ifdef WOLFCRYPT_HAVE_SAKKE
     #include <wolfssl/wolfcrypt/sakke.h>
 #endif
+#ifdef WOLFSSL_HAVE_SPAKE2P
+    #include <wolfssl/wolfcrypt/spake2p.h>
+#endif
 
 #if defined(HAVE_FALCON)
     #include <wolfssl/wolfcrypt/falcon.h>
@@ -946,6 +949,7 @@ static WC_INLINE void bench_append_memory_info(char* buffer, size_t size,
 #define BENCH_SAKKE_RSKGEN       0x20000000
 #define BENCH_SAKKE_VALIDATE     0x40000000
 #define BENCH_SAKKE              0x80000000
+#define BENCH_SPAKE2P            0x00000008
 
 /* Post-Quantum Asymmetric algorithms. */
 #define BENCH_KYBER512                  0x00000020
@@ -1372,6 +1376,9 @@ static const bench_alg bench_asym_opt[] = {
     { "-sakke-val",          BENCH_SAKKE_VALIDATE    },
     { "-sakke",              BENCH_SAKKE             },
 #endif
+#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_RNG)
+    { "-spake2p",            BENCH_SPAKE2P           },
+#endif
     { NULL, 0 }
 };
 
@@ -1645,11 +1652,11 @@ static const char* bench_result_words1[][5] = {
       defined(WOLFSSL_HAVE_FRODOKEM)) && !defined(WC_NO_RNG)) || \
      defined(WOLFSSL_HAVE_MLKEM)
 
-static const char* bench_desc_words[][15] = {
-    /* 0           1          2         3        4        5         6            7            8          9        10        11       12          13       14 */
-    {"public", "private", "key gen", "agree" , "sign", "verify", "encrypt", "decrypt", "rsk gen", "encap", "derive", "valid", "pair gen", "decap", NULL}, /* 0 English */
+static const char* bench_desc_words[][17] = {
+    /* 0           1          2         3        4        5         6            7            8          9        10        11       12          13       14        15          16 */
+    {"public", "private", "key gen", "agree" , "sign", "verify", "encrypt", "decrypt", "rsk gen", "encap", "derive", "valid", "pair gen", "decap", "prover", "verifier", NULL}, /* 0 English */
 #ifndef NO_MULTIBYTE_PRINT
-    {"公開鍵", "秘密鍵" ,"鍵生成" , "鍵共有" , "署名", "検証"  , "暗号化"    , "復号化"    , "rsk gen", "encap", "derive", "valid", "pair gen", "decap", NULL}, /* 1 Japanese */
+    {"公開鍵", "秘密鍵" ,"鍵生成" , "鍵共有" , "署名", "検証"  , "暗号化"    , "復号化"    , "rsk gen", "encap", "derive", "valid", "pair gen", "decap", "prover", "verifier", NULL}, /* 1 Japanese */
 #endif
 };
 
@@ -5062,6 +5069,17 @@ static void* benchmarks_do(void* args)
             bench_sakke();
         }
     #endif
+#endif
+
+#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_RNG)
+    if (bench_all || (bench_asym_algs & BENCH_SPAKE2P)) {
+    #ifndef NO_SW_BENCH
+        bench_spake2p(0);
+    #endif
+    #ifdef BENCH_DEVID
+        bench_spake2p(1);
+    #endif
+    }
 #endif
 
 #ifdef HAVE_FALCON
@@ -17292,6 +17310,192 @@ exit:
 }
 #endif /* WOLFCRYPT_SAKKE_CLIENT */
 #endif /* WOLFCRYPT_HAVE_SAKKE */
+
+#if defined(WOLFSSL_HAVE_SPAKE2P) && !defined(WC_NO_RNG)
+/* SPAKE2+ ciphersuites to benchmark; those not compiled in are skipped. */
+static const struct {
+    int         suite;
+    int         bits;
+    const char* name;
+} bench_spake2p_suites[] = {
+    { WC_SPAKE2P_P256_SHA256_HKDF_HMAC,        256,
+      "SPAKE2+ [P256-SHA256-HMAC]" },
+    { WC_SPAKE2P_P256_SHA512_HKDF_HMAC,        256,
+      "SPAKE2+ [P256-SHA512-HMAC]" },
+    { WC_SPAKE2P_P384_SHA256_HKDF_HMAC,        384,
+      "SPAKE2+ [P384-SHA256-HMAC]" },
+    { WC_SPAKE2P_P384_SHA512_HKDF_HMAC,        384,
+      "SPAKE2+ [P384-SHA512-HMAC]" },
+    { WC_SPAKE2P_P521_SHA512_HKDF_HMAC,        521,
+      "SPAKE2+ [P521-SHA512-HMAC]" },
+    { WC_SPAKE2P_P256_SHA256_HKDF_CMAC_AES128, 256,
+      "SPAKE2+ [P256-SHA256-CMAC]" },
+    { WC_SPAKE2P_P256_SHA512_HKDF_CMAC_AES128, 256,
+      "SPAKE2+ [P256-SHA512-CMAC]" }
+};
+
+/* Buffer holding w0s || w1s, then w0, w1 and L. */
+#define BENCH_SPAKE2P_WS_SZ   (2 * (WC_SPAKE2P_MAX_SCALAR_SZ + 8))
+#define BENCH_SPAKE2P_SEC_SZ  (BENCH_SPAKE2P_WS_SZ + \
+                               2 * WC_SPAKE2P_MAX_SCALAR_SZ + \
+                               WC_SPAKE2P_MAX_L_SZ)
+
+/* Initialize a SPAKE2+ context for a role and load its long-term secrets:
+ * w1 for the Prover, L for the Verifier. */
+static int bench_spake2p_init(wc_Spake2p* ctx, int suite, int role,
+    int useDeviceID, const byte* w0, word32 w0Sz, const byte* sec,
+    word32 secSz)
+{
+    int ret = wc_Spake2pInit(ctx, suite, role, HEAP_HINT,
+        useDeviceID ? devId : INVALID_DEVID);
+    if (ret == 0) {
+        if (role == WC_SPAKE2P_PROVER) {
+            ret = wc_Spake2pSetProverSecrets(ctx, w0, w0Sz, sec, secSz);
+        }
+        else {
+            ret = wc_Spake2pSetVerifierSecrets(ctx, w0, w0Sz, sec, secSz);
+        }
+    }
+    return ret;
+}
+
+/* Benchmark each side of a SPAKE2+ exchange for every compiled-in suite.
+ *
+ * One "prover" or "verifier" operation is that party's whole online share
+ * of an exchange: set up the context, generate its share, process the
+ * peer's share (deriving the keys and its confirmation MAC) and free the
+ * context. The peer's share is generated once, before timing. The final
+ * check of the peer's confirmation MAC is not included, as the peer's MAC
+ * depends on this side's fresh share; it costs one MAC over a share. */
+void bench_spake2p(int useDeviceID)
+{
+    WC_DECLARE_VAR(ctx, wc_Spake2p, 1, HEAP_HINT);
+    WC_DECLARE_VAR(sec, byte, BENCH_SPAKE2P_SEC_SZ, HEAP_HINT);
+    double start;
+    int    i, count, s, role;
+    const char**desc = bench_desc_words[lng_index];
+    int    ret = 0;
+    byte   share[WC_SPAKE2P_MAX_SHARE_SZ];
+    byte   peerShare[WC_SPAKE2P_MAX_SHARE_SZ];
+    byte   confirm[WC_SPAKE2P_MAX_CONFIRM_SZ];
+    word32 shareSz, peerShareSz, confirmSz;
+    word32 orderSz, w0Sz = 0, w1Sz = 0, LSz = 0;
+    byte*  ws;
+    byte*  w0;
+    byte*  w1;
+    byte*  L;
+    DECLARE_MULTI_VALUE_STATS_VARS()
+
+    WC_ALLOC_VAR(ctx, wc_Spake2p, 1, HEAP_HINT);
+    WC_ALLOC_VAR(sec, byte, BENCH_SPAKE2P_SEC_SZ, HEAP_HINT);
+    ws = sec;
+    w0 = ws + BENCH_SPAKE2P_WS_SZ;
+    w1 = w0 + WC_SPAKE2P_MAX_SCALAR_SZ;
+    L  = w1 + WC_SPAKE2P_MAX_SCALAR_SZ;
+
+    for (s = 0; s < (int)(sizeof(bench_spake2p_suites) /
+                          sizeof(bench_spake2p_suites[0])); s++) {
+        int suite = bench_spake2p_suites[s].suite;
+
+        /* Skip suites whose curve, hash or MAC is not compiled in. */
+        ret = wc_Spake2pInit(ctx, suite, WC_SPAKE2P_PROVER, HEAP_HINT,
+            INVALID_DEVID);
+        wc_Spake2pFree(ctx);
+        if (ret == WC_NO_ERR_TRACE(NOT_COMPILED_IN)) {
+            ret = 0;
+            continue;
+        }
+
+        /* Registration: random w0s, w1s (order length + 8 bytes each). */
+        orderSz = (word32)(bench_spake2p_suites[s].bits + 7) / 8;
+        if (ret == 0) {
+            ret = wc_RNG_GenerateBlock(&gRng, ws, 2 * (orderSz + 8));
+        }
+        if (ret == 0) {
+            w0Sz = w1Sz = orderSz;
+            ret = wc_Spake2pDeriveW0W1(suite, ws, orderSz + 8,
+                ws + orderSz + 8, orderSz + 8, w0, &w0Sz, w1, &w1Sz,
+                HEAP_HINT);
+        }
+        if (ret == 0) {
+            LSz = WC_SPAKE2P_MAX_L_SZ;
+            ret = wc_Spake2pComputeL(suite, w1, w1Sz, L, &LSz, HEAP_HINT,
+                INVALID_DEVID);
+        }
+        if (ret != 0) {
+            printf("SPAKE2+ setup failed: %d\n", ret);
+            break;
+        }
+
+        for (role = WC_SPAKE2P_PROVER; role <= WC_SPAKE2P_VERIFIER; role++) {
+            int peer = (role == WC_SPAKE2P_PROVER) ? WC_SPAKE2P_VERIFIER :
+                                                     WC_SPAKE2P_PROVER;
+            const byte* mySec = (role == WC_SPAKE2P_PROVER) ? w1 : L;
+            word32 mySecSz = (role == WC_SPAKE2P_PROVER) ? w1Sz : LSz;
+
+            /* Generate the peer's share once. */
+            ret = bench_spake2p_init(ctx, suite, peer, 0, w0, w0Sz,
+                (peer == WC_SPAKE2P_PROVER) ? w1 : L,
+                (peer == WC_SPAKE2P_PROVER) ? w1Sz : LSz);
+            if (ret == 0) {
+                peerShareSz = sizeof(peerShare);
+                ret = wc_Spake2pGenerateShare(ctx, &gRng, peerShare,
+                    &peerShareSz);
+            }
+            wc_Spake2pFree(ctx);
+            if (ret != 0) {
+                printf("SPAKE2+ peer share failed: %d\n", ret);
+                goto exit;
+            }
+
+            bench_stats_prepare();
+            RESET_MULTI_VALUE_STATS_VARS();
+            bench_stats_start(&count, &start);
+            do {
+                for (i = 0; i < genTimes; i++) {
+                    ret = bench_spake2p_init(ctx, suite, role, useDeviceID,
+                        w0, w0Sz, mySec, mySecSz);
+                    if (ret == 0) {
+                        shareSz = sizeof(share);
+                        ret = wc_Spake2pGenerateShare(ctx, &gRng, share,
+                            &shareSz);
+                    }
+                    if (ret == 0) {
+                        confirmSz = sizeof(confirm);
+                        ret = wc_Spake2pProcessPeerShare(ctx, peerShare,
+                            peerShareSz, confirm, &confirmSz);
+                    }
+                    wc_Spake2pFree(ctx);
+                    if (ret != 0) {
+                        printf("SPAKE2+ %s failed: %d\n",
+                            (role == WC_SPAKE2P_PROVER) ? "prover" :
+                            "verifier", ret);
+                        goto exit;
+                    }
+                    RECORD_MULTI_VALUE_STATS();
+                }
+                count += i;
+            } while (bench_stats_check(start)
+#ifdef MULTI_VALUE_STATISTICS
+               || runs < minimum_runs
+#endif
+               );
+
+            bench_stats_asym_finish(bench_spake2p_suites[s].name,
+                bench_spake2p_suites[s].bits,
+                desc[(role == WC_SPAKE2P_PROVER) ? 14 : 15], useDeviceID,
+                count, start, ret);
+#ifdef MULTI_VALUE_STATISTICS
+            bench_multi_value_stats(max, min, sum, squareSum, runs);
+#endif
+        }
+    }
+
+exit:
+    WC_FREE_VAR(sec, HEAP_HINT);
+    WC_FREE_VAR(ctx, HEAP_HINT);
+}
+#endif /* WOLFSSL_HAVE_SPAKE2P && !WC_NO_RNG */
 
 #ifdef HAVE_FALCON
 void bench_falconKeySign(byte level)

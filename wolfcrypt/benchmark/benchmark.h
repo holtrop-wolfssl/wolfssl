@@ -141,6 +141,7 @@ void bench_sakkeKeyGen(void);
 void bench_sakkeRskGen(void);
 void bench_sakkeValidate(void);
 void bench_sakke(void);
+void bench_spake2p(int useDeviceID);
 void bench_rng(int useDeviceID);
 void bench_rng_init(void);
 #if defined(WOLFSSL_DRBG_SHA512) && !defined(WC_NO_RNG) && \
